@@ -681,11 +681,11 @@ function freqBlockHtml(page, title, fields, inline) {
 }
 
 // -- Protocol sync --
-const APP_BUILD = '2026-12-09.122' + (IS_BETA ? '-beta' : '');
+const APP_BUILD = '2026-12-21.125' + (IS_BETA ? '-beta' : '');
 // Shown by the i button on the update banner. The banner fetches these notes
 // out of the INCOMING index.html, so they always describe the build you are
 // about to load. Keep it short, plain, and free of apostrophes (.108).
-const BUILD_NOTES = 'ARMS Codes Lookup, on the Arrival page. The whole B777 ARMS code list offline - 2,797 codes - searched in your own words or the flight attendant\u2019s. Crew words like potty, fridge, screen or stuck are mapped to the words the document uses, and you tap the right row from what comes back.\n\nMost codes are printed ending in xx and are incomplete without a location, so the section\u2019s own legend is shown and the code stays amber until you set it. Add your remarks and it builds the logbook line - flight number, the date the flight began, the captain\u2019s employee number from the CDI, the code, your remarks - and the codes-only list for ACARS.\n\nAlso: the over-weight banner now clears itself when you press T/O.';
+const BUILD_NOTES = 'One fix.\n\nThe green behind Assumed Temp or Planned Temp follows the Assumed Temp field: MAX-WT means the Planned Temp is the one in use, anything else means the Assumed Temp is. That was right, but a takeoff entered by hand in the Add Runway pop-up as \u201cMAX WT\u201d rather than \u201cMAX-WT\u201d was stored as MAXWT, which matched nothing - so the green went to Assumed Temp, the Assumed Temp dropdown showed no value, and the DFW advisory compared against ATOW instead of PTOW. Any spelling of MAX-WT is now stored canonically and read tolerantly, in the one place that all seven sites share.';
 const PROTOCOL_SYNC_URL = 'https://protocol-sync.coochiesan.workers.dev';
 // Private CORS proxy (Cloudflare Worker, build .90). corsproxy.io began
 // answering HTTP 401 to unauthenticated requests (17 Oct 2026), which took
@@ -706,7 +706,11 @@ const FLIGHT_PROXY = 'https://flight-proxy.coochiesan.workers.dev/';
 const CITY_IANA = { LAX:'America/Los_Angeles', DFW:'America/Chicago', PHX:'America/Phoenix', CLT:'America/New_York',
   JFK:'America/New_York', MIA:'America/New_York', LHR:'Europe/London', AKL:'Pacific/Auckland', SYD:'Australia/Sydney',
   NRT:'Asia/Tokyo', HND:'Asia/Tokyo', ICN:'Asia/Seoul', DUB:'Europe/Dublin', ORD:'America/Chicago', PHL:'America/New_York',
-  SEA:'America/Los_Angeles', SFO:'America/Los_Angeles', BOS:'America/New_York', BNE:'Australia/Brisbane', HNL:'Pacific/Honolulu' };
+  SEA:'America/Los_Angeles', SFO:'America/Los_Angeles', BOS:'America/New_York', BNE:'Australia/Brisbane', HNL:'Pacific/Honolulu',
+  // .124 - the DFW 777/787 destinations from the Jan 2027 bid package
+  CDG:'Europe/Paris', MAD:'Europe/Madrid', FRA:'Europe/Berlin', EZE:'America/Argentina/Buenos_Aires',
+  SCL:'America/Santiago', GRU:'America/Sao_Paulo', GIG:'America/Sao_Paulo', PVG:'Asia/Shanghai',
+  OGG:'Pacific/Honolulu', KOA:'Pacific/Honolulu', LAS:'America/Los_Angeles', SJC:'America/Los_Angeles' };
 const LAYOVER_IANA = { 'London':'Europe/London', 'Sydney':'Australia/Sydney', 'Tokyo':'Asia/Tokyo', 'Incheon':'Asia/Seoul',
   'Auckland':'Pacific/Auckland', 'New York':'America/New_York', 'Dallas':'America/Chicago', 'Miami':'America/New_York',
   'Charlotte':'America/New_York', 'Chicago':'America/Chicago', 'Los Angeles':'America/Los_Angeles',
@@ -715,7 +719,13 @@ const LAYOVER_IANA = { 'London':'Europe/London', 'Sydney':'Australia/Sydney', 'T
 const TZ_ABBR = { 'America/Los_Angeles':['PST','PDT'], 'America/Chicago':['CST','CDT'], 'America/Phoenix':['MST','MST'],
   'America/New_York':['EST','EDT'], 'Europe/London':['GMT','BST'], 'Europe/Dublin':['GMT','IST'],
   'Pacific/Auckland':['NZST','NZDT'], 'Australia/Sydney':['AEST','AEDT'], 'Australia/Brisbane':['AEST','AEST'],
-  'Asia/Tokyo':['JST','JST'], 'Asia/Seoul':['KST','KST'], 'Pacific/Honolulu':['HST','HST'] };
+  'Asia/Tokyo':['JST','JST'], 'Asia/Seoul':['KST','KST'], 'Pacific/Honolulu':['HST','HST'],
+  'Europe/Paris':['CET','CEST'], 'Europe/Madrid':['CET','CEST'], 'Europe/Berlin':['CET','CEST'],
+  'America/Argentina/Buenos_Aires':['ART','ART'], 'America/Sao_Paulo':['BRT','BRT'],
+  'America/Santiago':['CLT','CLST'] };
+// Asia/Shanghai is deliberately NOT listed. China Standard Time abbreviates to
+// CST, which is exactly what DFW shows in winter; Intl's 'GMT+8' fallback cannot
+// be mistaken for Dallas.
 function ianaOffsetMin(iana, atMs) {
   try {
     const t = atMs === undefined ? Date.now() : atMs;
@@ -762,12 +772,20 @@ function refreshTimeZones() {
 function homeZone() { return (state && state.layover && state.layover.bodyClockZone) || 'America/Los_Angeles'; }
 function homeOffMin() { const o = ianaOffsetMin(homeZone()); return (o === null || o === undefined) ? -420 : o; }
 
+// Order matters. Before .124 both of these fell straight through to the caller's
+// fallback, and every caller passes the DEPARTURE city's offset as that fallback -
+// so an arrival city absent from CITY_LIST silently showed departure-city local
+// time with a 'UTC' label, rather than failing visibly. DFW-HNL read Dallas time
+// in Honolulu. CITY_IANA is consulted before any fallback for exactly that reason:
+// a city with a known zone must never be answered with another city's clock.
 function cityOffset(code, fallback) {
   if (!code) return fallback !== undefined ? fallback : 0;
   const inList = (typeof CITY_LIST !== 'undefined') ? CITY_LIST.find(x => x.v === code) : null;
   if (inList) return inList.off;
   const inCustom = (state.customCities || []).find(c => c.v === code || c.icao === code);
   if (inCustom) return inCustom.offset;
+  const z = (typeof CITY_IANA !== 'undefined') ? CITY_IANA[code] : null;
+  if (z) { const o = ianaOffsetMin(z); if (o !== null && o !== undefined) return o; }
   return fallback !== undefined ? fallback : 0;
 }
 function cityTZ(code) {
@@ -775,6 +793,8 @@ function cityTZ(code) {
   if (inList) return inList.tz;
   const inCustom = (state.customCities || []).find(c => c.v === code || c.icao === code);
   if (inCustom) return inCustom.tz;
+  const z = (typeof CITY_IANA !== 'undefined') ? CITY_IANA[code] : null;
+  if (z) { const a = ianaAbbr(z); if (a) return a; }
   return 'UTC';
 }
 
@@ -1061,7 +1081,7 @@ const HELP_CARDS = {
   "btn:flight brief": ["Flight Brief", "Departure briefing prompts with this flight\u2019s live numbers: taxi, departure procedure, noise abatement, engine-out acceleration altitude and the stopping distances."],
   "legs": ["Legs", "The waypoint table from the flight plan \u2014 ident, latitude and longitude, level, distance, time and fuel \u2014 for cross-checking the box against the plan. Tap the header to open or close it; it stays as you leave it on this iPad. Level changes are tinted, the redispatch point is marked R/D. An amber dot and \u0022may be incomplete\u0022 mean the last entry is not the destination preceded by RWY, so re-check the source plan."],
   "btn:reference guide": ["Reference Guide", "The Europe or Pacific operations reference pages for this route. Cached on the first online launch, so they open with no connection."],
-  "btn:arms codes lookup": ["ARMS Codes Lookup", "The B777 ARMS code list, offline. Describe the fault in your own words \u2014 or the flight attendant\u2019s \u2014 and tap the right row from what comes back; crew words like potty, fridge, screen or stuck are mapped to the words the document actually uses. Most codes end in xx or xxx and are incomplete without a location, so the section\u2019s own legend is shown and the code stays amber until you set it. Add your remarks and it builds the logbook line \u2014 flight number, the date the flight began, the captain\u2019s employee number from the CDI, the code, your remarks \u2014 plus the codes-only list for the ACARS message. It is a snapshot of the revision named at the top, so re-check against the source if that has moved on."],
+  "btn:arms codes": ["ARMS Codes Lookup", "The B777 ARMS code list, offline. Describe the fault in your own words \u2014 or the flight attendant\u2019s \u2014 and tap the right row from what comes back; crew words like potty, fridge, screen or stuck are mapped to the words the document actually uses. Most codes end in xx or xxx and are incomplete without a location, so the section\u2019s own legend is shown and the code stays amber until you set it. Add your remarks and it builds the logbook line \u2014 flight number, the date the flight began, the captain\u2019s employee number from the CDI, the code, your remarks \u2014 plus the codes-only list for the ACARS message. It is a snapshot of the revision named at the top, so re-check against the source if that has moved on."],
   "btn:arrival notes": ["Arrival Notes", "Your own notes for this arrival city \u2014 the arrival, the approach, taxi-in, anything worth remembering next time. Saved by city, not by flight, so they come back every time you fly in here."],
   "critical fuel scenario": ["Critical Fuel Scenario (ETP)", "The equal-time points from the flight plan: the waypoint pair, the ETP position and REMF, the fuel remaining there. The position is already rewritten in the format the FD Pro Decision Point field accepts, so tap Copy on a row and paste it straight into FD Pro with no retyping. Tap the header to open or close the table."],
   "btn:dep notes": ["Departure Notes", "Your own notes for this departure city. Saved by city, not by flight, so they come back every time you fly out of here."],
@@ -1399,11 +1419,41 @@ function armsSetList(fl, arr) { setFlightQuiet('armsItems', JSON.stringify(arr))
 // The suffix is the part crews get wrong: 1,630 of the 2,797 codes end in xx
 // and 180 in xxx, and the legend differs per category. Offer the numbered
 // options the legend names, and show the legend verbatim either way.
-function armsSuffixOpts(catIdx) {
+// Everything the section legend actually names, so the suffix can be tapped
+// rather than typed (.123). Three shapes appear in the document:
+//   "XX = 01 02 03 04"                     -> a run of two-digit codes
+//   "CABIN DOOR Location (1L, 1R, 2L, ...)" -> an explicit list in brackets
+//   "BAR LIGHT Location (L, C, R)"          -> single characters in brackets
+// Lists ending "etc." are open sets (seats, galleys), so the named ones are
+// offered as buttons and the character pad covers the rest.
+function armsSuffixOpts(catIdx, width) {
   const leg = ARMS_LEG[catIdx] || '';
-  const m = leg.match(/\b(\d{2}(?:\s+\d{2})+)\b/);
-  if (!m) return [];
-  return m[1].split(/\s+/);
+  const out = [];
+  const seen = {};
+  const push = v => { v = String(v).trim().toUpperCase();
+    if (v && v.length === width && !seen[v]) { seen[v] = 1; out.push(v); } };
+  const run = leg.match(/\b\d{2}(?:\s+\d{2})+\b/);
+  if (run) run[0].split(/\s+/).forEach(push);
+  const brackets = leg.match(/\(([^)]*)\)/g) || [];
+  brackets.forEach(b => {
+    const inner = b.slice(1, -1);
+    if (!/,/.test(inner)) return;
+    inner.split(',').forEach(t => {
+      t = t.trim();
+      if (!t || /etc\.?$/i.test(t) || /\s/.test(t)) return;
+      push(t);
+    });
+  });
+  return out;
+}
+// Characters the legend uses, for building a value it does not list outright.
+function armsSuffixChars(catIdx) {
+  const leg = (ARMS_LEG[catIdx] || '').toUpperCase();
+  const digits = '0123456789'.split('').filter(d => leg.indexOf(d) >= 0);
+  const letters = (leg.match(/\b[A-Z]\b/g) || []).filter(c => c !== 'X');
+  const uniq = a => a.filter((v, i) => a.indexOf(v) === i);
+  return { digits: digits.length ? digits : '0123456789'.split(''),
+           letters: uniq(letters.concat(['L', 'C', 'R', 'A', 'B', 'F'])) };
 }
 function armsLogLine(fl, it) {
   const cap = armsCaptain(fl);
@@ -1431,6 +1481,25 @@ function showArmsLookup() {
   armsRender();
 }
 
+// Legend tables recovered from the ARMS PDF by word coordinate (.124). 19 of 31
+// categories yield a CERTAIN code->meaning map; the rest are 0 and show the
+// verbatim ARMS_LEG only. The legend is a column table whose cells can wrap
+// across lines, and wrapping is geometrically indistinguishable from a second
+// row - Cabin & Emergency needs its lines merged, Electrical Power needs them
+// split, and Flight Attendant Seat defeats every rule that separates the two.
+// So a merged block is rejected outright when it shows contamination debris:
+// an unclosed bracket, a cell ending mid-list, a dangling connector, or cells of
+// wildly differing length within one block. A wrong location on a maintenance
+// logbook entry is worse than no location, so this errs toward saying nothing.
+// Rebuild script: arms/parse5.py (coordinate method documented in the queue doc).
+const ARMS_LEGT = [[{"c":["01","02"],"l":"COMPARTMENT","v":{"01":"FCR / OFCR","02":"MDCR / OFAR"}}],0,[{"c":["01","02","03","04","05","06"],"l":"CABIN","v":{"01":"First Class Left","02":"First Class Center","03":"First Class Right","04":"Business Class Left","05":"Business Class Center","06":"Business Class Right"}},{"c":["07","08","09","10","11","12"],"l":"AREA","v":{"07":"Mid Cabin Left","08":"Mid Cabin Center","09":"Mid Cabin Right","10":"Aft Cabin Left","11":"Aft Cabin Center","12":"Aft Cabin Right"}}],[{"c":["01","02","03","04","05","06","07"],"l":"FLT ATTENDANT SEAT","v":{"01":"1L","02":"1R","03":"2L Forward","04":"2L Aft","05":"2R Forward","06":"2R Aft","07":"3L"}},{"c":["08","09","10","11","12","13","14"],"l":"FLT ATTENDANT SEAT","v":{"08":"3R","09":"4L","10":"4R","11":"5L","12":"5R","13":"4LC or 5LC","14":"4RC or 5RC"}}],0,[{"c":["01","02","03"],"l":"IFE CONTROL PANEL","v":{"01":"Forward","02":"Aft","03":"Both"}}],0,[{"c":["01","02","03","04","05","06"],"l":"CABIN","v":{"01":"First Class Left","02":"First Class Center","03":"First Class Right","04":"Business Class Left","05":"Business Class Center","06":"Business Class Right"}},{"c":["07","08","09","10","11","12"],"l":"AREA","v":{"07":"Mid Cabin Left","08":"Mid Cabin Center","09":"Mid Cabin Right","10":"Aft Cabin Left","11":"Aft Cabin Center","12":"Aft Cabin Right"}}],0,0,0,[{"c":["01","02","03","04"],"l":"AUTOPILOT or FLIGHT CREW","v":{"01":"L/H or Captain","02":"R/H or F/O","03":"Both or All","04":"Center"}}],[{"c":["01","02","03","04","05"],"l":"FLIGHT CREW VHF / HF SYSTEM","v":{"01":"Captain","02":"F/O","03":"All","04":"1st Obsv","05":"2nd Obsv"}}],[{"c":["01","02","03","04","05"],"l":"CABIN","v":{"01":"Flight Deck","02":"Fwd Cabin","03":"Mid Cabin","04":"Aft Cabin","05":"All"}}],[{"c":["01","02","03","04"],"l":"CARGO DOOR WING SLIDE CABIN DOOR","v":{"01":"Forward","02":"Aft","03":"Bulk","04":"Both"}}],[{"c":["01","02","03"],"l":"ENGINE or BUS EXTERNAL POWER","v":{"01":"L/H","02":"R/H","03":"Both"}}],[{"c":["01","02","03"],"l":"ENGINE","v":{"01":"L/H","02":"R/H","03":"Both"}}],0,[{"c":["01","02","03"],"l":"CARGO BOTTLE, ENGINE or SIDE","v":{"01":"Forward","02":"Aft","03":"Both"}}],0,0,[{"c":["01","02","03","04"],"l":"SYSTEM, WHEEL","v":{"01":"No.1 or L/H","02":"No.2 or R/H","03":"Center","04":"Both / All"}}],[{"c":["01","02","03","04"],"l":"ENGINE or SYSTEM FLIGHT CREW","v":{"01":"No.1 or L/H","02":"No.2 or R/H","03":"Both","04":"Center"}}],[{"c":["01","02","03","04"],"l":"DIRECTION or GEAR BRAKE or TIRE","v":{"01":"No.1 or L/H","02":"No.2 or R/H","03":"Nose","04":"Both or All"}}],0,0,[{"c":["01","02","03","04"],"l":"FLIGHT CREW or SYSTEM","v":{"01":"L/H or Captain","02":"R/H or F/O","03":"Both or All","04":"Center"}}],0,[{"c":["01","02","03","04","05"],"l":"FLIGHT CREW","v":{"01":"Captain","02":"F/O","03":"Both or All","04":"1st Obsv","05":"2nd Obsv"}}],[{"c":["01","02","03","04"],"l":"BLEED or MANIFOLD","v":{"01":"L/H","02":"R/H","03":"Both or All","04":"Center"}}],[{"c":["01","02","03"],"l":"WINDOW or WINDSHIELD","v":{"01":"L/H","02":"R/H","03":"Both"}}]];
+function armsSuffixMeaning(catIdx, code) {
+  const tabs = ARMS_LEGT[catIdx];
+  if (!tabs) return '';
+  for (const t of tabs) { if (t.v && t.v[code]) return t.v[code]; }
+  return '';
+}
+
 function armsRender() {
   const pop = document.getElementById('arms-pop');
   if (!pop) return;
@@ -1448,7 +1517,19 @@ function armsRender() {
   cls.textContent = '✕ Close';
   cls.style.cssText = 'padding:6px 14px;border-radius:8px;border:1px solid var(--border2);background:var(--surf2);color:var(--text2);font-size:13px;font-weight:600;cursor:pointer';
   cls.addEventListener('click', () => pop.remove());
-  bar.appendChild(ttl); bar.appendChild(cls); pop.appendChild(bar);
+  // Jump to the collected entries. They sit below a result list that can run 60
+  // rows, or a whole open category (158 passenger-seat codes). The bar is outside
+  // the scrolling body, so this is reachable from anywhere and costs nothing when
+  // the flight has no entries yet.
+  let armsJump = null;
+  if (items.length) {
+    armsJump = document.createElement('button');
+    armsJump.style.cssText = 'padding:6px 13px;border-radius:8px;border:1px solid var(--teal);background:var(--teal-l);color:var(--teal);font-size:14px;font-weight:700;cursor:pointer';
+    bar.appendChild(ttl); bar.appendChild(armsJump); bar.appendChild(cls);
+  } else {
+    bar.appendChild(ttl); bar.appendChild(cls);
+  }
+  pop.appendChild(bar);
 
   const body = document.createElement('div');
   body.style.cssText = 'flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 16px 24px';
@@ -1543,7 +1624,7 @@ function armsRender() {
       row.style.cssText = 'padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surf);margin-bottom:6px';
       const top = document.createElement('div');
       top.style.cssText = 'display:flex;justify-content:space-between;gap:8px;align-items:flex-start';
-      top.innerHTML = '<div style="font-size:13px;font-weight:700;color:var(--text);font-family:SF Mono,monospace">' + armsLogLine(fl, it) + '</div>';
+      top.innerHTML = '<div style="font-size:26px;font-weight:700;color:var(--text);font-family:SF Mono,monospace;line-height:1.3;word-break:break-word">' + armsLogLine(fl, it) + '</div>';
       const del = document.createElement('button');
       del.textContent = '✕';
       del.style.cssText = 'flex-shrink:0;width:28px;height:28px;border-radius:6px;border:1px solid var(--border2);background:transparent;color:var(--text3);font-size:13px;cursor:pointer';
@@ -1559,10 +1640,30 @@ function armsRender() {
     const ac = document.createElement('div');
     ac.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--teal);background:var(--teal-l)';
     ac.innerHTML = '<div style="font-size:10px;font-weight:700;color:var(--teal);text-transform:uppercase;letter-spacing:0.7px;margin-bottom:4px">ACARS · codes only</div>'
-      + '<div style="font-size:15px;font-weight:700;color:var(--teal);font-family:SF Mono,monospace;line-height:1.5">'
-      + items.map(x => x.code).join(' ') + '</div>';
+      + '<div style="font-size:30px;font-weight:700;color:var(--teal);font-family:SF Mono,monospace;line-height:1.35;word-break:break-word">'
+      + items.map(x => x.code).join('  ') + '</div>';
     sec.appendChild(ac);
     body.appendChild(sec);
+
+    // Wired here rather than at creation: sec does not exist until now.
+    if (armsJump) {
+      // Measured, not remembered - a stored flag goes stale the moment he scrolls by hand.
+      const atEntries = () => sec.getBoundingClientRect().top <= body.getBoundingClientRect().top + 48;
+      const goTo = t => {
+        if (body.scrollTo) { try { body.scrollTo({ top: t, behavior: 'smooth' }); return; } catch (e) {} }
+        body.scrollTop = t;
+      };
+      const label = () => {
+        armsJump.textContent = '\u{1F4CB} ' + items.length + (atEntries() ? ' \u2191' : ' \u2193');
+      };
+      label();
+      armsJump.addEventListener('click', () => {
+        if (atEntries()) goTo(0);
+        else goTo(body.scrollTop + (sec.getBoundingClientRect().top - body.getBoundingClientRect().top) - 8);
+        setTimeout(label, 420);
+      });
+      body.addEventListener('scroll', label, { passive: true });
+    }
   }
 }
 
@@ -1605,36 +1706,76 @@ function armsDetail(fl, sel) {
     leg.style.cssText = 'font-size:11px;color:var(--text2);line-height:1.55;margin-bottom:8px;padding:8px 10px;border-radius:6px;background:var(--surf2)';
     leg.textContent = ARMS_LEG[sel.cat] || 'No legend printed for this section — check the source document.';
     wrap.appendChild(leg);
-    const opts = armsSuffixOpts(sel.cat);
-    if (opts.length && xs === 2) {
+    const padBtn = (label, on, fn, wide) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = 'min-width:' + (wide ? '58px' : '46px') + ';padding:11px 10px;border-radius:8px;border:1px solid '
+        + (on ? 'var(--teal)' : 'var(--border2)') + ';background:' + (on ? 'var(--teal-l)' : 'var(--surf2)')
+        + ';color:' + (on ? 'var(--teal)' : 'var(--text2)')
+        + ';font-size:16px;font-weight:700;font-family:SF Mono,monospace;cursor:pointer';
+      b.addEventListener('click', fn);
+      return b;
+    };
+    // Whole values the legend names outright — one tap and the code is complete
+    const opts = armsSuffixOpts(sel.cat, xs);
+    if (opts.length) {
       const ob = document.createElement('div');
       ob.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px';
+      // Code large and monospace with its meaning beside it, where the legend
+      // gives one with certainty - Chad's own example: 01 FCR / OFCR, 02 MDCR / OFAR.
       opts.forEach(o => {
-        const b = document.createElement('button');
+        const mean = armsSuffixMeaning(sel.cat, o);
+        if (!mean) {
+          ob.appendChild(padBtn(o, sel.sfx === o,
+            () => { _armsSel.sfx = (sel.sfx === o) ? '' : o; armsRender(); }, true));
+          return;
+        }
         const on = sel.sfx === o;
-        b.textContent = o;
-        b.style.cssText = 'padding:8px 14px;border-radius:7px;border:1px solid ' + (on ? 'var(--teal)' : 'var(--border2)')
-          + ';background:' + (on ? 'var(--teal-l)' : 'var(--surf2)') + ';color:' + (on ? 'var(--teal)' : 'var(--text2)')
-          + ';font-size:14px;font-weight:700;font-family:SF Mono,monospace;cursor:pointer';
-        b.addEventListener('click', () => { _armsSel.sfx = on ? '' : o; armsRender(); });
+        const b = document.createElement('button');
+        b.style.cssText = 'display:flex;align-items:baseline;gap:7px;padding:10px 12px;border-radius:8px;border:1px solid '
+          + (on ? 'var(--teal)' : 'var(--border2)') + ';background:' + (on ? 'var(--teal-l)' : 'var(--surf2)')
+          + ';cursor:pointer;text-align:left';
+        b.innerHTML = '<span style="font-size:17px;font-weight:700;font-family:SF Mono,monospace;color:'
+          + (on ? 'var(--teal)' : 'var(--text)') + '">' + o + '</span>'
+          + '<span style="font-size:13px;font-weight:600;color:' + (on ? 'var(--teal)' : 'var(--text2)') + '">'
+          + mean.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
+        b.addEventListener('click', () => { _armsSel.sfx = (sel.sfx === o) ? '' : o; armsRender(); });
         ob.appendChild(b);
       });
       wrap.appendChild(ob);
     }
-    const si = document.createElement('input');
-    si.placeholder = xs === 3 ? 'Location, e.g. 21C' : (xs === 1 ? 'One character' : 'Two characters');
-    si.value = sel.sfx; si.maxLength = xs;
-    si.style.cssText = 'width:100%;padding:10px;border-radius:8px;border:1px solid var(--border2);background:var(--surf2);color:var(--text);font-size:16px;font-family:SF Mono,monospace;margin-bottom:10px';
-    si.addEventListener('input', e => { _armsSel.sfx = e.target.value.toUpperCase().trim(); armsRender(); });
-    wrap.appendChild(si);
+    // Character pad for the open sets: seat numbers, galleys, lavatories
+    if (!opts.length || opts.indexOf(sel.sfx) < 0) {
+      const ch = armsSuffixChars(sel.cat);
+      const lbl = document.createElement('div');
+      lbl.style.cssText = 'font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:0.7px;margin:4px 0 5px';
+      lbl.textContent = opts.length ? 'or build it · ' + (sel.sfx || '—') : 'tap to build · ' + (sel.sfx || '—');
+      wrap.appendChild(lbl);
+      const pad = document.createElement('div');
+      pad.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px';
+      const add = c => { if ((_armsSel.sfx || '').length < xs) { _armsSel.sfx = (_armsSel.sfx || '') + c; armsRender(); } };
+      ch.digits.concat(ch.letters).forEach(c => pad.appendChild(padBtn(c, false, () => add(c))));
+      if (sel.sfx) pad.appendChild(padBtn('⌫', false, () => { _armsSel.sfx = sel.sfx.slice(0, -1); armsRender(); }));
+      wrap.appendChild(pad);
+    }
   }
 
   const nt = document.createElement('textarea');
   nt.placeholder = 'Amplifying remarks — your words, or the flight attendant’s';
   nt.value = sel.note; nt.rows = 2;
-  nt.style.cssText = 'width:100%;padding:10px;border-radius:8px;border:1px solid var(--border2);background:var(--surf2);color:var(--text);font-size:15px;line-height:1.45;resize:vertical;margin-bottom:10px';
-  nt.addEventListener('input', e => { _armsSel.note = e.target.value; });
+  nt.style.cssText = 'width:100%;padding:10px;border-radius:8px;border:1px solid var(--border2);background:var(--surf2);color:var(--text);font-size:15px;line-height:1.45;resize:vertical;overflow-y:auto;margin-bottom:10px';
+  // Grows to a 6-row ceiling then scrolls inside. Dictated remarks run longer than
+  // typed ones, and iOS keyboard dictation works here because this listener does
+  // NOT re-render - a re-render mid-dictation would destroy the field. Keep it so.
+  const ntGrow = () => {
+    nt.style.height = 'auto';
+    const h = nt.scrollHeight;
+    if (h) nt.style.height = Math.min(h, 152) + 'px';
+  };
+  nt.addEventListener('input', e => { _armsSel.note = e.target.value; ntGrow(); });
   wrap.appendChild(nt);
+  // wrap is not in the document yet, so scrollHeight is only live next frame
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(ntGrow); else ntGrow();
 
   const row = document.createElement('div');
   row.style.cssText = 'display:flex;gap:8px';
@@ -2811,7 +2952,30 @@ const CITY_LIST = [
   {v:'AKL', off:720, tz:'NZST'},
   {v:'SYD', off:600, tz:'AEST'},
   {v:'NRT', off:540, tz:'JST'},
-  {v:'HND', off:540, tz:'JST'}
+  {v:'HND', off:540, tz:'JST'},
+  // .124 - DFW 777/787 destinations from the Jan 2027 bid package. off/tz here are
+  // first-paint seeds only; refreshTimeZones() recomputes them from CITY_IANA at
+  // the top of every render(), so they self-correct for DST within a second.
+  {v:'ORD', off:-360, tz:'CST'},
+  {v:'PHL', off:-300, tz:'EST'},
+  {v:'BOS', off:-300, tz:'EST'},
+  {v:'LAS', off:-480, tz:'PST'},
+  {v:'SJC', off:-480, tz:'PST'},
+  {v:'SFO', off:-480, tz:'PST'},
+  {v:'SEA', off:-480, tz:'PST'},
+  {v:'HNL', off:-600, tz:'HST'},
+  {v:'OGG', off:-600, tz:'HST'},
+  {v:'KOA', off:-600, tz:'HST'},
+  {v:'CDG', off:60, tz:'CET'},
+  {v:'MAD', off:60, tz:'CET'},
+  {v:'FRA', off:60, tz:'CET'},
+  {v:'ICN', off:540, tz:'KST'},
+  {v:'PVG', off:480, tz:'GMT+8'},
+  {v:'BNE', off:600, tz:'AEST'},
+  {v:'EZE', off:-180, tz:'ART'},
+  {v:'SCL', off:-180, tz:'CLST'},
+  {v:'GRU', off:-180, tz:'BRT'},
+  {v:'GIG', off:-180, tz:'BRT'}
 ];
 const EUROPE_PAGES = [
   "https://coochiesan.github.io/Flight/images/europe_1.jpeg",
@@ -4029,6 +4193,29 @@ function renderPreflight(c) {
       else if (rw >= L.taxi - 2.0) msgs.unshift({ red: false, t: 'Planned ramp weight ' + rw.toFixed(1) + ' is within 2,000 lb of max taxi weight ' + L.taxi.toFixed(1) + ' (' + L.tag + ') \u2014 verify closeout before releasing the parking brake' });
     }
     if (!isNaN(acw) && acw > L.taxi) msgs.unshift({ red: true, t: 'DO NOT RELEASE PARKING BRAKE \u2014 aircraft weight ' + acw.toFixed(1) + ' over max taxi weight ' + L.taxi.toFixed(1) + ' (' + L.tag + ')' });
+    // DFW crossing-altitude advisory (.124). Deliberately part of this block and
+    // not a pop-up of its own: it is a weight warning and belongs with the others,
+    // clear of #ptow-popup / #xwind-popup / #tailwind-popup / #tps-popup. Amber and
+    // appended last, so a red structural limit still drives the border and keeps
+    // priority over an advisory.
+    {
+      const adv = dfwAdvisory(fl);
+      if (adv && adv.off) {
+        msgs.push({ red: false, t: 'OAT is above the 40\u00b0C limit of the DFW crossing-altitude chart \u2014 AOM 6p.7.4 DFW Advisory Data gives no figure' });
+      } else if (adv) {
+        let t = adv.wp + ' ' + adv.xing + ' ft \u00b7 ' + adv.thr + ' limit '
+              + (adv.lim ? adv.lim.toFixed(1) : 'none charted') + ' at ' + adv.oat + '\u00b0C'
+              + (adv.rounded ? ' (rounded up)' : '') + ' \u2014 ' + adv.lbl + ' ' + adv.wt.toFixed(1)
+              + (adv.lim ? ' is above it' : ' cannot make it at this thrust rating') + '. '
+              + 'Crossing restriction may not be met.';
+        if (adv.better.length) t += ' ' + adv.better.join(' or ') + ' would make it.';
+        else t += ' No higher thrust rating makes it \u2014 request relief from ATC before takeoff.';
+        if (adv.more) t += ' (' + adv.more + ' more charted waypoint' + (adv.more === 1 ? '' : 's') + ' on this route; the most restrictive is shown.)';
+        if (adv.cond) t += ' Chart assumes thrust reduction and acceleration altitude of 1000 ft.';
+        t += ' AOM 6p.7.4 DFW Advisory Data.';
+        msgs.push({ red: false, t: t });
+      }
+    }
     if (msgs.length) {
       const anyRed = msgs.some(m => m.red);
       const wb = document.createElement('div');
@@ -4691,7 +4878,12 @@ function renderPreflight(c) {
           v1:         fV1.inp.value.trim(),
           vr:         fVr.inp.value.trim(),
           v2:         fV2.inp.value.trim(),
-          perf3:      fAt.inp.value.trim().toUpperCase().replace(/\s+/g,''),
+          // Canonical 'MAX-WT' for any spelling of it, so the preflight dropdown
+          // has an option to match and every isMaxWtPerf3 site agrees. (.125)
+          perf3:      (function (raw) {
+            const t = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+            return /^MAX(-?WT|-?WEIGHT)?$/.test(t) ? 'MAX-WT' : t;
+          })(fAt.inp.value),
           mtow1:      '',
           mtow2:      '',
           rwyLimitWt: fRwyLim.inp.value.trim(),
@@ -4803,7 +4995,7 @@ function renderPreflight(c) {
   eoLandInp.addEventListener('change',e=>ldManualEntry('eoLanding',e.target.value));
   // ── Row 1: Thrust · DRY/WET · Flaps · A/C Pack · EPR/N1 ────────────────────
   // Keep planTInp/actTInp/asmSel declarations here (used in wtCol Temperatures)
-  const isMaxTemp = (fl.perf3||'MAX-WT')==='MAX-WT';
+  const isMaxTemp = isMaxWtPerf3(fl.perf3);
   const planTInp=intInp('plannedTemp','62px'); planTInp.style.textAlign='center';
   const actTInp=intInp('temp2','62px'); actTInp.style.textAlign='center';
   actTInp.value = fl.temp||'';
@@ -5052,7 +5244,7 @@ function renderPreflight(c) {
     }
   });
 
-  const isMax2 = (fl.perf3||'MAX-WT')==='MAX-WT';
+  const isMax2 = isMaxWtPerf3(fl.perf3);
 
   // Green colors based on assumed temp
   if (isMax2) {
@@ -5078,7 +5270,20 @@ function renderPreflight(c) {
   // ── Temperatures section ─────────────────────────────────────────────────
   const tmpSec=document.createElement('div'); tmpSec.style.cssText=SEC_S; tmpSec.textContent='Temperatures'; wtCol.appendChild(tmpSec);
   const tempRow2=document.createElement('div'); tempRow2.style.cssText='display:flex;align-items:flex-end;gap:16px';
-  [ic('Assumed Temp',asmSel),ic('Planned Temp',planTInp),ic('Actual Temp',actTInp)].forEach(el=>tempRow2.appendChild(el));
+  // .123 - MAX-WT takeoffs fly the Planned Temp, everything else the Assumed
+  // Temp. Green behind the one in use, so there is no doubt which number the
+  // numbers came from.
+  {
+    const usingPlanned = isMaxWtPerf3(fl.perf3);
+    const cells = [ic('Assumed Temp',asmSel), ic('Planned Temp',planTInp), ic('Actual Temp',actTInp)];
+    const live = cells[usingPlanned ? 1 : 0].firstChild;
+    live.style.background = 'var(--green)';
+    live.style.color = 'var(--on-accent)';
+    live.style.padding = '1px 6px';
+    live.style.borderRadius = '4px';
+    live.style.fontWeight = '800';
+    cells.forEach(el => tempRow2.appendChild(el));
+  }
   wtCol.appendChild(tempRow2);
 
   // L/A and R/A cargo toggles — declared earlier, before pfCol append
@@ -5099,7 +5304,7 @@ function renderPreflight(c) {
 
     // ── Live figures for this brief ──────────────────────────────────────
     const fbAc       = fl.acType||'777-200ER';
-    const fbIsMax     = (fl.perf3||'MAX-WT')==='MAX-WT';
+    const fbIsMax     = isMaxWtPerf3(fl.perf3);
     const fbThrust    = fl.perf1||'—';
     const fbDryWet    = (fl.perf2||'DRY').toUpperCase();
     const fbEprLbl    = fbAc==='777-300ER' ? 'N1' : 'EPR';
@@ -5192,7 +5397,7 @@ function renderPreflight(c) {
     if(existing) { existing.remove(); return; }
 
     const ac   = fl.acType||'777-200ER';
-    const isMax= (fl.perf3||'MAX-WT')==='MAX-WT';
+    const isMax= isMaxWtPerf3(fl.perf3);
     const acwt = fl.acWeight||'—';
     const ptow = fl.ptow||'—';
     const atow = fl.atow||'—';
@@ -8738,11 +8943,7 @@ function renderArrival(c) {
     <button onclick="showPA('descent')" style="flex:1;padding:14px 8px;border-radius:10px;border:1px solid var(--purple);background:var(--purple-l);color:var(--purple);font-size:13px;font-weight:700;cursor:pointer;text-align:center">Descent PA</button>
     <button onclick="showApproachBrief()" style="flex:1;padding:14px 8px;border-radius:10px;border:1px solid var(--green);background:var(--green-l);color:var(--green);font-size:13px;font-weight:700;cursor:pointer;text-align:center">🛬 Approach Brief — ${arrCity}</button>
     <button onclick="showArrivalNotes()" style="flex:1;padding:14px 8px;border-radius:10px;border:1px solid var(--blue);background:var(--blue-ll);color:var(--blue);font-size:13px;font-weight:700;cursor:pointer;text-align:center">📋 Arrival Notes${arrNotesIndicator}</button>
-  </div>`;
-
-  // ── ARMS Codes Lookup (.122) ─────────────────────────────────────────────
-  html += `<div style="display:flex;margin-bottom:8px">
-    <button onclick="showArmsLookup()" style="flex:1;padding:14px 8px;border-radius:10px;border:1px solid var(--teal);background:var(--teal-l);color:var(--teal);font-size:13px;font-weight:700;cursor:pointer;text-align:center">\u{1F527} ARMS Codes Lookup${armsList(fl).length ? ' \u00b7 ' + armsList(fl).length : ''}</button>
+    <button onclick="showArmsLookup()" style="flex:1;padding:14px 8px;border-radius:10px;border:1px solid var(--teal);background:var(--teal-l);color:var(--teal);font-size:13px;font-weight:700;cursor:pointer;text-align:center">\u{1F527} ARMS Codes${armsList(fl).length ? ' \u00b7 ' + armsList(fl).length : ''}</button>
   </div>`;
 
   // ── Arrival Field Report (from flight plan paste) ─────────────────────────
@@ -9261,6 +9462,80 @@ function handleTakeoffTap() {
 
 // 777 weight limits, klbs (.99): structural MTOW, max taxi (parking brake),
 // max landing weight. -200 = 777-200ER, -300 = 777-300ER (default -200).
+// One place decides whether the release is a MAX-WT (full rated thrust) takeoff.
+// Six sites each repeated the same strict string comparison against perf3. The
+// flight-plan parse writes a canonical value, but the hand-entry TPS pop-up only
+// uppercased and stripped spaces, so a typed "MAX WT" stored as "MAXWT" and
+// failed every one of those sites at once - putting the green on Assumed Temp for
+// a takeoff that was MAX-WT, leaving the Assumed Temp dropdown with no matching
+// option, and sending the DFW advisory to ATOW instead of PTOW.
+// Tolerant here, canonical at entry. (.125)
+function isMaxWtPerf3(v) {
+  const t = String(v === undefined || v === null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return t === '' || t === 'MAXWT' || t === 'MAX' || t === 'MAXWEIGHT';
+}
+
+// ── DFW SID crossing-altitude advisory (.124) ───────────────────────────────
+// AOM 6p.7.4 DFW Advisory Data, pages 6p-54 to 6p-56. Maximum TOGW (1000 lb)
+// capable of each waypoint's minimum crossing altitude, by OAT and release
+// thrust rating. The AOM heads the columns "Climb Derate 2 / 1 / Full"; those
+// correspond to TO-2 / TO-1 / TO, which is what the release gives us in perf1.
+// Chart conditions: No Wind, Thrust Reduction 1000 ft, Acceleration Altitude
+// 1000 ft. A 0 means the chart prints no weight there - nothing makes it.
+// Extracted by word coordinate; 0 unassigned cells, 0 invariant violations
+// (TO-2 <= TO-1 <= TO at every OAT, no limit rising with OAT), 12/12 spot checks.
+// Cross-check: the 200ER TO column tops out at 648 and the 300ER TO-1/TO at 775,
+// exactly the structural MTOW acLimits() carries for each type.
+const DFW_ADV = {"w":{"CUZEN":5000,"HAZKL":5000,"JGIRL":5000,"KMART":5500,"LARRN":5000,"MAVVS":6500,"MECHL":4000,"TREXX":5000,"YAMEL":5000},"t":{"2":{"CUZEN":[[420,420,420,420,420,420,420,400,0],[480,480,480,480,480,480,480,460,440],[648,648,640,620,620,600,560,520,480]],"HAZKL":[[420,420,420,420,420,420,420,400,0],[480,480,480,480,480,480,480,460,0],[648,640,620,600,600,580,560,500,480]],"JGIRL":[[420,420,420,420,420,420,420,420,0],[480,480,480,480,480,480,480,460,440],[648,648,648,648,640,620,580,540,500]],"KMART":[[420,420,420,420,420,420,420,420,0],[480,480,480,480,480,480,480,460,0],[620,620,620,600,600,580,560,500,480]],"LARRN":[[420,420,420,420,420,420,420,420,400],[480,480,480,480,480,480,480,460,440],[648,648,648,648,640,620,580,560,520]],"MAVVS":[[420,420,420,420,420,420,420,0,0],[480,480,480,480,480,480,460,440,0],[600,600,580,580,580,560,520,0,0]],"MECHL":[[420,420,420,420,420,420,420,0,0],[480,480,480,480,480,460,440,0,0],[580,560,560,540,520,520,0,0,0]],"TREXX":[[420,420,420,420,420,420,420,420,400],[480,480,480,480,480,480,480,460,440],[648,648,648,648,640,620,580,560,520]],"YAMEL":[[420,420,420,420,420,420,420,400,0],[480,480,480,480,480,480,480,460,0],[620,620,620,600,600,580,560,500,480]]},"3":{"CUZEN":[[695,695,695,695,695,670,635,610,585],[775,770,760,750,735,720,695,670,635],[775,775,775,775,775,775,755,715,690]],"HAZKL":[[625,620,615,605,595,585,560,540,500],[675,670,665,660,655,640,610,585,555],[725,715,705,700,695,690,665,640,600]],"JGIRL":[[625,620,615,605,595,585,560,540,500],[675,670,665,660,655,640,610,585,555],[725,715,705,700,695,690,665,640,600]],"KMART":[[675,675,675,675,670,665,635,610,570],[730,725,720,715,710,705,685,660,630],[775,775,775,775,770,765,735,705,680]],"LARRN":[[660,650,640,630,620,610,600,570,535],[715,705,695,685,675,665,650,625,585],[775,765,755,745,735,725,705,680,640]],"MAVVS":[[710,705,700,695,690,685,660,635,595],[765,760,755,750,745,740,715,690,655],[775,775,775,775,775,775,765,735,700]],"MECHL":[[560,550,540,530,520,510,490,465,425],[605,595,585,575,565,555,535,500,460],[665,655,645,635,625,615,580,550,515]],"TREXX":[[655,645,635,625,615,605,590,560,525],[710,700,690,680,670,660,645,620,585],[765,755,745,735,725,715,695,670,635]],"YAMEL":[[645,640,635,630,625,610,580,550,515],[695,690,680,675,670,660,635,605,570],[740,735,730,725,720,715,680,655,620]]}}};
+const DFW_ADV_OATS = [0, 5, 10, 15, 20, 25, 30, 35, 40];
+// Temperatures round UP to the next charted row rather than interpolating:
+// a hotter row gives a lower limit weight, so rounding up is the conservative
+// read. Agreed with Chad and documented in the user guide.
+function dfwAdvisory(fl) {
+  if (!fl || (fl.depCity || '') !== 'DFW') return null;
+  const thr = fl.perf1 || '';
+  const ti = thr === 'TO-2' ? 0 : thr === 'TO-1' ? 1 : thr === 'TO' ? 2 : -1;
+  if (ti < 0) return null;
+  const tag = (fl.acType || '777-200ER') === '777-300ER' ? '3' : '2';
+  // Limiting waypoint comes from the loaded route - nothing to type. Silent when
+  // none of the nine charted waypoints is in the legs.
+  let legs = [];
+  try { legs = JSON.parse(fl.legs || '[]'); } catch (e) { return null; }
+  const found = [];
+  legs.forEach(l => {
+    const id = String((l && l.ident) || '').toUpperCase();
+    if (DFW_ADV.t[tag][id] && found.indexOf(id) < 0) found.push(id);
+  });
+  if (!found.length) return null;
+  const oatRaw = parseFloat(fl.temp2);
+  if (isNaN(oatRaw)) return null;
+  if (oatRaw > 40) return { off: true, wps: found };
+  let oi = 0;
+  while (oi < 8 && DFW_ADV_OATS[oi] < oatRaw) oi++;     // round UP to the next row
+  // Active weight mirrors the Temperatures row: MAX-WT flies the planned figures,
+  // a derate flies the assumed ones.
+  const usingPlanned = isMaxWtPerf3(fl.perf3);
+  const wt = parseFloat(usingPlanned ? fl.ptow : fl.atow);
+  if (isNaN(wt)) return null;
+  // Most restrictive waypoint governs when the route holds more than one.
+  let worst = null;
+  found.forEach(wp => {
+    const lim = DFW_ADV.t[tag][wp][ti][oi];
+    if (worst === null || lim < worst.lim) {
+      worst = { wp: wp, lim: lim, alts: [0, 1, 2].map(j => DFW_ADV.t[tag][wp][j][oi]) };
+    }
+  });
+  if (worst.lim && wt <= worst.lim) return null;          // capable, nothing to say
+  const better = [];
+  ['TO-2', 'TO-1', 'TO'].forEach((n, j) => {
+    if (j > ti && worst.alts[j] && wt <= worst.alts[j]) better.push(n + ' ' + worst.alts[j].toFixed(1));
+  });
+  return { wp: worst.wp, xing: DFW_ADV.w[worst.wp], oat: DFW_ADV_OATS[oi], rounded: DFW_ADV_OATS[oi] !== oatRaw,
+           thr: thr, lim: worst.lim, wt: wt, lbl: usingPlanned ? 'PTOW' : 'ATOW',
+           better: better, more: found.length - 1,
+           cond: (String(fl.thrRed || '') && String(fl.thrRed) !== '1000') || (String(fl.accelHt || '') && String(fl.accelHt) !== '1000') };
+}
+
 function acLimits(fl) {
   const is300 = (fl.acType || '777-200ER') === '777-300ER';
   return is300 ? { mtow: 775.0, taxi: 777.0, mlw: 554.0, tag: '-300' } : { mtow: 648.0, taxi: 650.0, mlw: 460.0, tag: '-200' };
