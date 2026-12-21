@@ -681,11 +681,11 @@ function freqBlockHtml(page, title, fields, inline) {
 }
 
 // -- Protocol sync --
-const APP_BUILD = '2026-12-21.125' + (IS_BETA ? '-beta' : '');
+const APP_BUILD = '2026-12-21.127' + (IS_BETA ? '-beta' : '');
 // Shown by the i button on the update banner. The banner fetches these notes
 // out of the INCOMING index.html, so they always describe the build you are
 // about to load. Keep it short, plain, and free of apostrophes (.108).
-const BUILD_NOTES = 'One fix.\n\nThe green behind Assumed Temp or Planned Temp follows the Assumed Temp field: MAX-WT means the Planned Temp is the one in use, anything else means the Assumed Temp is. That was right, but a takeoff entered by hand in the Add Runway pop-up as \u201cMAX WT\u201d rather than \u201cMAX-WT\u201d was stored as MAXWT, which matched nothing - so the green went to Assumed Temp, the Assumed Temp dropdown showed no value, and the DFW advisory compared against ATOW instead of PTOW. Any spelling of MAX-WT is now stored canonically and read tolerantly, in the one place that all seven sites share.';
+const BUILD_NOTES = 'One fix.\n\nThe red WT RESTRICTED badge in the mode row now clears when the takeoff time is stamped, the same way the parking-brake warning does. It was a separate warning from the one fixed on the 9th, which is why it was still showing airborne. Resetting the takeoff timer brings it back.\n\nThe PTOW/ATOW over-weight lines in the preflight body are deliberately left alone - that page is the record of what the flight was planned at.';
 const PROTOCOL_SYNC_URL = 'https://protocol-sync.coochiesan.workers.dev';
 // Private CORS proxy (Cloudflare Worker, build .90). corsproxy.io began
 // answering HTTP 401 to unauthenticated requests (17 Oct 2026), which took
@@ -842,14 +842,34 @@ function updateClock() {
 }
 
 // ── Protocol data ──────────────────────────────────────────────────────────
+// The beta build is shared with other pilots, so it names the step without
+// prescribing anyone's supplements or doses. Every row, time and circadian
+// rationale is identical in both builds - only the substance list differs, and
+// it differs in exactly these three helpers so the two builds cannot drift. (.126)
+const STACK_GENERIC = 'Sleep supplement stack';
+function stackDoses(full) { return IS_BETA ? STACK_GENERIC : full; }
+// Keeps the body-clock fact, which is fatigue information, and drops the dose.
+function stackMelatonin(needs, atLabel) {
+  if (IS_BETA) {
+    return needs ? ' \u00b7 body clock ' + (atLabel || '') + ' \u2014 daytime phase, sleep will be harder'
+                 : ' \u00b7 body clock near sleep phase';
+  }
+  return needs ? ' \u00b7 0.5mg melatonin' + (atLabel ? ' (body clock ' + atLabel + ' \u2014 phase-shifting dose)' : '')
+               : ' \u00b7 skip melatonin' + (atLabel ? ' \u2014 body clock near sleep phase' : '');
+}
+function stackSleepCond(needs) {
+  if (IS_BETA) return needs ? 'daytime body clock, sleep will be harder' : 'near sleep phase, good conditions';
+  return needs ? 'daytime body clock, use melatonin' : 'near sleep phase, good conditions';
+}
+
 const LAYOVER_TIMELINE = [
   { bst:'13:50', pdt:'05:50', color:'var(--ev-checkin)', title:'Hotel check-in', sub:'Scenario A (aircraft sleep): horizontal rest only — do NOT attempt to sleep\nScenario B (no aircraft sleep): 90-min timed nap — set TWO alarms', alertKey:'checkin' },
   { bst:'~14:00', pdt:'~06:00', color:'var(--ev-arrival)', title:'Arrival protocol', sub:'Hydrate aggressively · eat · see sleep stack below', alertKey:'waking_doses' },
   { bst:'~15:30', pdt:'~07:30', color:'var(--ev-wake)', title:'[Scenario B] Force wake from nap', sub:'Get up immediately — do NOT snooze · cold water on face · stay upright · inertia clears in 10–15 min', alertKey:'nap_wake' },
   { bst:'17:00–18:00', pdt:'09:00–10:00', color:'var(--ev-workout)', title:'Zone 2 outdoors 40–50 min', sub:'Optimal body-clock window · cortisol aligned · daylight exposure anchors home clock · NOT intervals', alertKey:'workout' },
   { bst:'~19:00', pdt:'~11:00', color:'var(--ev-winddown)', title:'Hot shower 10–15 min', sub:'Core temp rebound targets 20:30 BST sleep onset · hot water drives core temp drop for sleep onset', alertKey:'shower' },
-  { bst:'19:30–20:30', pdt:'11:30–12:30', color:'var(--ev-stack)', title:'Protein meal + evening protocol', sub:'Glycine 3g · L-Theanine 200mg · Apigenin 50mg', alertKey:'eve_protocol' },
-  { bst:'20:30', pdt:'12:30', color:'var(--ev-sleep)', title:'SLEEP — target 7+ hours', sub:'Mag glycinate 400mg · blackout + eye mask + earplugs · alarm 04:00–04:15 BST · three sleep drivers aligned', alertKey:'sleep' },
+  { bst:'19:30–20:30', pdt:'11:30–12:30', color:'var(--ev-stack)', title:'Protein meal + evening protocol', sub: stackDoses('Glycine 3g · L-Theanine 200mg · Apigenin 50mg'), alertKey:'eve_protocol' },
+  { bst:'20:30', pdt:'12:30', color:'var(--ev-sleep)', title:'SLEEP — target 7+ hours', sub: stackDoses('Mag glycinate 400mg') + ' · blackout + eye mask + earplugs · alarm 04:00–04:15 BST · three sleep drivers aligned', alertKey:'sleep' },
   { bst:'04:00–04:15', pdt:'20:00 (prev)', color:'var(--ev-wake)', title:'Wake — departure prep', sub:'Light breakfast · leave hotel 06:00 BST', alertKey:'wake_depart' },
 ];
 
@@ -1837,9 +1857,14 @@ function updateModeRow() {
   const isRD = !!fl.rdPlan;
 
   // Weight-restricted badge next to "777 Flight"
+  // Airborne, the release's weight restriction has been satisfied and the badge is
+  // just occupying the mode row on every tab - so it clears once the takeoff is
+  // stamped, the same way the parking-brake pop-up does (.122). Resetting the
+  // takeoff timer brings it back, which is right: on the ground again, still
+  // restricted. (.127)
   const wtBadge = document.getElementById('wt-restrict-badge');
   if (wtBadge) {
-    if (fl.weightRestricted === 'true') {
+    if (fl.weightRestricted === 'true' && !fl.takeoffTime) {
       const lim = fl.weightRestrictLimit ? ' · ' + fl.weightRestrictLimit : '';
       wtBadge.style.display = 'inline-flex';
       wtBadge.style.cssText = 'display:inline-flex;align-items:center;padding:6px 16px;border-radius:8px;background:var(--red-l);border:1px solid var(--red);color:var(--red);font-size:24px;font-weight:800;letter-spacing:0.3px;white-space:nowrap';
@@ -2113,8 +2138,8 @@ function renderLayover(c) {
   const showerEvent = { key:'shower', lm: effSl-90, label:'Wind down · Hot shower · Screens off', color:'var(--ev-winddown)',
     sub:'90 min before sleep · hot shower → core temp drop → speeds sleep onset · screens off · dim lights' + noteIfEarly(effSl-90) };
   const stackEvent  = { key:'eve_protocol', lm: effSl-60, label:'Pre-sleep stack', color:'var(--ev-stack)',
-    sub:'Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg' +
-        (needsMelatonin ? ' · 0.5mg melatonin (body clock '+pdtOf(effSl-60)+' — phase-shifting dose)' : ' · skip melatonin — body clock near sleep phase') +
+    sub: stackDoses('Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg') +
+        stackMelatonin(needsMelatonin, pdtOf(effSl-60)) +
         noteIfEarly(effSl-60) };
   const sleepEvent  = { key:'sleep', lm: effSl, label:'Sleep — target 8hrs · WOCL aligned', color:'var(--ev-sleep)',
     sub:'Body clock ' + bodyClockSleepStr + ' · ' + woclNote };
@@ -2186,8 +2211,8 @@ function renderLayover(c) {
     extraCycleEvents.push({ key:'shower_'+cyc.n, lm: cycShower, label:'Wind down · Hot shower · Screens off — night '+cyc.n, color:'var(--ev-winddown)',
       sub:'90 min before sleep · hot shower → core temp drop → speeds sleep onset · screens off · dim lights' });
     extraCycleEvents.push({ key:'eve_protocol_'+cyc.n, lm: cycStack, label:'Pre-sleep stack — night '+cyc.n, color:'var(--ev-stack)',
-      sub:'Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg' +
-          (cycNeedsMelatonin ? ' · 0.5mg melatonin (body clock '+pdtOf(cycStack)+' — phase-shifting dose)' : ' · skip melatonin — body clock near sleep phase') });
+      sub: stackDoses('Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg') +
+          stackMelatonin(cycNeedsMelatonin, pdtOf(cycStack)) });
     extraCycleEvents.push({ key:'sleep_'+cyc.n, lm: cyc.sleep,
       label:'Sleep — night '+cyc.n+(cyc.full?' · target 8hrs':' · partial, limited by pickup'), color:'var(--ev-sleep)',
       sub:'Body clock ' + pdtOf(cyc.sleep) + ' · same home-anchored bedtime, night ' + cyc.n });
@@ -2249,10 +2274,10 @@ function renderLayover(c) {
     const immediateSleep = checkinMin !== null ? checkinMin + 20 : effSl;
     events = [
       { key:'checkin', lm: checkinMin, label:'Hotel check-in — go to sleep immediately', color:'var(--ev-sleep)',
-        sub:'Blackout room · eye mask + earplugs · body clock ' + pdtOf(checkinMin) + ' — sleep conditions: ' + (needsMelatonin ? 'daytime body clock, use melatonin' : 'near sleep phase, good conditions') },
+        sub:'Blackout room · eye mask + earplugs · body clock ' + pdtOf(checkinMin) + ' — sleep conditions: ' + stackSleepCond(needsMelatonin) },
       { key:'sleep', lm: immediateSleep, label:'Sleep now', color:'var(--ev-sleep)',
-        sub:'Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg' +
-            (needsMelatonin ? ' · 0.5mg melatonin' : ' · skip melatonin') + ' · target 8hrs · ' + woclNote },
+        sub: stackDoses('Mag glycinate 400mg · Glycine 3g · L-Theanine 200mg · Apigenin 50mg') +
+            stackMelatonin(needsMelatonin, '') + ' · target 8hrs · ' + woclNote },
       wakeEvent, sunEvent, ...extraCycleEvents, prepEvent, pickupEvent,
     ].filter(Boolean);
   }
